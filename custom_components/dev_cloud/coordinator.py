@@ -34,7 +34,7 @@ from .const import (
     EVENT_DEV_CLOUD_UPDATE,
 )
 from .events import Diff, chunked, diff
-from .models import DevCloudData
+from .models import DevCloudData, from_dict
 from .providers import DevCloudProviderError, get_provider
 from .storage import (
     async_load_dev_cloud_json,
@@ -196,6 +196,29 @@ class DevCloudCoordinator(DataUpdateCoordinator[DevCloudData]):
         _LOGGER.debug("Forcing a full refresh of %s:%s", self.platform_id, self.account_name)
         self.provider.scheduler.reset()
         await self.async_request_refresh()
+
+    async def async_restore_snapshot(self) -> bool:
+        """Restore the last snapshot and serve it as current data until the next poll.
+
+        Lets setup finish without waiting for a full fetch, which can take minutes across a
+        large account and held up Home Assistant's whole startup. True when there was a
+        usable snapshot; the caller then refreshes in the background.
+        """
+        if not self._restored:
+            await self._async_restore()
+        # from_dict is lenient about nested shapes; every sensor reads the profile, so a
+        # snapshot without a real one is not worth serving.
+        if self._previous is None or not isinstance(self._previous.get("profile"), dict):
+            return False
+        try:
+            data = from_dict(DevCloudData, self._previous)
+        except Exception as err:
+            # Same tolerance as _async_restore: an old snapshot must never stop the load.
+            _LOGGER.debug("Snapshot of %s not usable as data: %s", self.account_name, err)
+            return False
+        self.data = data
+        self.totals = compute_totals(self)
+        return True
 
     async def _async_restore(self) -> None:
         """Seed the provider from the last published snapshot, once per process."""

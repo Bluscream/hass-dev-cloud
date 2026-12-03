@@ -25,7 +25,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: DevCloudConfigEntry) -> 
     # Two passes: the first re-executes every submodule against the new sources, the second
     # re-binds the cross-module `from .x import Y` names that the first pass may have
     # resolved before their own module was refreshed.
-    for _ in range(2):
+    # Only on a reload while Home Assistant is running: at startup every submodule was
+    # just imported fresh, and re-executing them all twice, synchronously, blocked the event
+    # loop for nothing.
+    for _ in range(2 if hass.is_running else 0):
         for mod_name in list(sys.modules.keys()):
             if mod_name.startswith("custom_components.dev_cloud."):
                 mod = sys.modules.get(mod_name)
@@ -69,7 +72,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: DevCloudConfigEntry) -> 
     from .coordinator import DevCloudCoordinator as CoordinatorClass
 
     coordinator = CoordinatorClass(hass, entry)
-    await coordinator.async_config_entry_first_refresh()
+    if await coordinator.async_restore_snapshot():
+        # Entities start from the last snapshot; the full fetch (minutes on a large
+        # account) runs in the background instead of holding up Home Assistant's startup.
+        # Change events still diff against that snapshot, so none are lost.
+        entry.async_create_background_task(
+            hass, coordinator.async_refresh(), f"{DOMAIN} refresh {entry.title}"
+        )
+    else:
+        # First run without any snapshot: nothing to show yet, so wait for real data.
+        await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
 
     await hass.config_entries.async_forward_entry_setups(entry, CURRENT_PLATFORMS)
